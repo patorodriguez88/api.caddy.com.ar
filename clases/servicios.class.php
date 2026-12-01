@@ -951,6 +951,10 @@ class servicios extends conexion
             $id = (int)$r[0]['id'];
             $set = [];
             foreach ($nuevos as $campo => $valor) {
+                // Teléfono = al menos 8 dígitos: "S/N" o "XXXXXXX" no pisan uno real
+                if (($campo === 'Telefono' || $campo === 'Celular') && strlen(preg_replace('/\D/', '', $valor)) < 8) {
+                    continue;
+                }
                 // Solo lo que vino y cambió: un dato vacío no borra el que ya está
                 if (trim($valor) !== '' && (string)$r[0][$campo] !== $valor) {
                     $set[] = "`$campo` = '" . parent::escapar($valor) . "'";
@@ -1083,8 +1087,9 @@ class servicios extends conexion
             // Celular). Antes quedaba el de la primera vez y un teléfono corregido nunca llegaba al envío.
             // Solo en fichas de este remitente (Relacion): la misma búsqueda por nombre y dirección puede caer en un
             // cliente propio de Caddy o en el destinatario de otro remitente, y esos no se tocan.
+            // Teléfono = al menos 8 dígitos: "S/N" o "XXXXXXX" no pisan uno real.
             $telNuevo = trim((string)$this->telefono);
-            if ($telNuevo !== '' && (string)$resp[0]['Relacion'] === (string)$this->idClienteOrigen && ((string)$resp[0]['Telefono'] !== $telNuevo || (string)$resp[0]['Celular'] !== $telNuevo)) {
+            if (strlen(preg_replace('/\D/', '', $telNuevo)) >= 8 && (string)$resp[0]['Relacion'] === (string)$this->idClienteOrigen && ((string)$resp[0]['Telefono'] !== $telNuevo || (string)$resp[0]['Celular'] !== $telNuevo)) {
                 $telSql = parent::escapar($telNuevo);
                 parent::nonQuery("UPDATE Clientes SET Telefono = '" . $telSql . "', Celular = '" . $telSql . "' WHERE id = '" . parent::escapar($idClienteDestino) . "' LIMIT 1");
             }
