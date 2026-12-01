@@ -926,7 +926,7 @@ class servicios extends conexion
         if ($codigo <= 0) {
             return 0; // post() ya lo rechaza; por las dudas, nunca se busca por 0
         }
-        $r = parent::obtenerDatos("SELECT id,nombrecliente,Direccion,Ciudad,CodigoPostal,Telefono,Mail,Cuit,Observaciones FROM Clientes
+        $r = parent::obtenerDatos("SELECT id,nombrecliente,Direccion,Ciudad,CodigoPostal,Telefono,Celular,Mail,Cuit,Observaciones FROM Clientes
             WHERE Relacion = '" . $relacion . "' AND idProveedor = " . $codigo . " AND Eliminado = 0 ORDER BY id DESC LIMIT 2");
         if ($r && count($r) > 1) {
             // Número repetido entre clientes del remitente: se usa el más nuevo, queda en el log para limpiarlo
@@ -939,6 +939,8 @@ class servicios extends conexion
             'Ciudad'        => (string)$this->ciudad,
             'CodigoPostal'  => (string)$this->codigoPostal,
             'Telefono'      => (string)$this->telefono,
+            // Celular también: es el que se copia al envío al aceptar la Preventa y el que ve el chofer
+            'Celular'       => (string)$this->telefono,
             'Mail'          => (string)$this->email,
             'Cuit'          => (string)$this->dni,
         ];
@@ -1069,13 +1071,23 @@ class servicios extends conexion
             // Por el N° de cliente que manda el remitente, dentro de sus clientes (Relacion)
             $idClienteDestino = $this->clienteDestinoPorCodigo();
         } else {
-        $query = "SELECT id,Observaciones FROM Clientes WHERE nombrecliente = '" . $ClienteDestinoSql . "' AND Direccion = '" . $direccionSql . "' LIMIT 1";
+        $query = "SELECT id,Observaciones,Telefono,Celular,Relacion FROM Clientes WHERE nombrecliente = '" . $ClienteDestinoSql . "' AND Direccion = '" . $direccionSql . "' LIMIT 1";
         $resp = parent::obtenerDatos($query);
 
         if ($resp) {
 
             //SI YA EXISTE EL CLIENTE OBTENEMOS EL ID
             $idClienteDestino = $resp[0]['id'];
+
+            // El teléfono lo decide el remitente: si vino uno y es distinto, se actualiza la ficha (Telefono y
+            // Celular). Antes quedaba el de la primera vez y un teléfono corregido nunca llegaba al envío.
+            // Solo en fichas de este remitente (Relacion): la misma búsqueda por nombre y dirección puede caer en un
+            // cliente propio de Caddy o en el destinatario de otro remitente, y esos no se tocan.
+            $telNuevo = trim((string)$this->telefono);
+            if ($telNuevo !== '' && (string)$resp[0]['Relacion'] === (string)$this->idClienteOrigen && ((string)$resp[0]['Telefono'] !== $telNuevo || (string)$resp[0]['Celular'] !== $telNuevo)) {
+                $telSql = parent::escapar($telNuevo);
+                parent::nonQuery("UPDATE Clientes SET Telefono = '" . $telSql . "', Celular = '" . $telSql . "' WHERE id = '" . parent::escapar($idClienteDestino) . "' LIMIT 1");
+            }
 
             //SI OBSERVACIONES DE QUE NOS ENVIA EL CLIENTE NO SON NULL ACTUALIZAMOS EL CAMPO DE LA BD
             if ($this->Observaciones_clean <> null) {
