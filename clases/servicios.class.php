@@ -991,13 +991,23 @@ class servicios extends conexion
         $ClienteDestinoSql          = parent::escapar($ClienteDestino);
 
         //BUSCO EL CLIENTE DESTINO
-        $query = "SELECT id,Observaciones FROM Clientes WHERE nombrecliente = '" . $ClienteDestinoSql . "' AND Direccion = '" . $direccionSql . "' LIMIT 1";
+        $query = "SELECT id,Observaciones,Telefono,Celular,Relacion FROM Clientes WHERE nombrecliente = '" . $ClienteDestinoSql . "' AND Direccion = '" . $direccionSql . "' LIMIT 1";
         $resp = parent::obtenerDatos($query);
 
         if ($resp) {
 
             //SI YA EXISTE EL CLIENTE OBTENEMOS EL ID
             $idClienteDestino = $resp[0]['id'];
+
+            // El teléfono lo decide el remitente: si vino uno y es distinto, se actualiza la ficha (Telefono y
+            // Celular). Antes quedaba el de la primera vez y un teléfono corregido nunca llegaba al envío.
+            // Solo en fichas de este remitente (Relacion): la misma búsqueda por nombre y dirección puede caer en un
+            // cliente propio de Caddy o en el destinatario de otro remitente, y esos no se tocan.
+            $telNuevo = trim((string)$this->telefono);
+            if ($telNuevo !== '' && (string)$resp[0]['Relacion'] === (string)$this->idClienteOrigen && ((string)$resp[0]['Telefono'] !== $telNuevo || (string)$resp[0]['Celular'] !== $telNuevo)) {
+                $telSql = parent::escapar($telNuevo);
+                parent::nonQuery("UPDATE Clientes SET Telefono = '" . $telSql . "', Celular = '" . $telSql . "' WHERE id = '" . parent::escapar($idClienteDestino) . "' LIMIT 1");
+            }
 
             //SI OBSERVACIONES DE QUE NOS ENVIA EL CLIENTE NO SON NULL ACTUALIZAMOS EL CAMPO DE LA BD
             if ($this->Observaciones_clean <> null) {
