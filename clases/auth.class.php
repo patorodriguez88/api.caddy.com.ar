@@ -182,7 +182,7 @@ class auth extends conexion
         // una fila nueva por cliente por día.
         $usuarioid = parent::escapar($usuarioid);
         $query = "SELECT Estado,Token,Fecha FROM usuarios_token
-                  WHERE UsuarioId='$usuarioid' AND Estado='Activo'
+                  WHERE UsuarioId='$usuarioid' AND Estado='Activo' AND IFNULL(Token,'') <> ''
                   ORDER BY TokenId DESC LIMIT 1";
         $verifica = parent::obtenerDatos($query);
         if ($verifica) {

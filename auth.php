@@ -28,6 +28,28 @@ if ($_SERVER['REQUEST_METHOD'] == "POST") {
         http_response_code(200);
     }
     echo json_encode($datosArray);
+} elseif ($_SERVER['REQUEST_METHOD'] == "GET") {
+    // ¿De quién es este token? Lo usa WePoint al pegar una clave de integración, para confirmar
+    // a qué cliente de Caddy queda conectado antes de guardarla.
+    require_once 'clases/token.class.php';
+    header('Content-Type: application/json');
+    $token = Token::obtenerToken();
+    $datos = $token ? Token::validar($token, $_auth) : null;
+    if (!$datos) {
+        http_response_code(401);
+        echo json_encode($_respuestas->error_401('El token enviado es inválido o fue revocado'));
+        exit;
+    }
+    $idCliente = (int) $datos['NdeCliente'];
+    $cliente = $_auth->obtenerDatos("SELECT nombrecliente FROM Clientes WHERE id = $idCliente LIMIT 1");
+    $clave = $_auth->obtenerDatos("SELECT Nombre FROM usuarios_token WHERE TokenId = " . (int) $datos['TokenId']);
+    $result = $_respuestas->response;
+    $result['result'] = [
+        'cliente' => $idCliente,
+        'nombre' => $cliente[0]['nombrecliente'] ?? null,
+        'clave' => $clave[0]['Nombre'] ?? null,
+    ];
+    echo json_encode($result);
 } else {
 
     header('Content-Type: application/json');

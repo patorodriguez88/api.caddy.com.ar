@@ -82,12 +82,25 @@ class Token
     }
 
     /**
+     * Condición SQL para encontrar un token en usuarios_token. Hay dos tipos:
+     *  - los que emite /auth (usuario + contraseña): se guardan tal cual en Token;
+     *  - las claves de integración que se generan desde la ficha del cliente en sistema.caddy
+     *    (prefijo "cdy_"): de esas solo se guarda el SHA-256 en TokenHash, así una copia de la
+     *    base no sirve para usarlas.
+     */
+    public static function condicion(string $token, conexion $db, string $alias = ''): string
+    {
+        $col = $alias !== '' ? $alias . '.' : '';
+        $hash = hash('sha256', $token);
+
+        return "({$col}Token = '" . $db->escapar($token) . "' OR {$col}TokenHash = '" . $hash . "')";
+    }
+
+    /**
      * Valida el token contra la BD.
      */
     public static function validar(string $token, conexion $db): ?array
     {
-        $tokenEsc = $db->escapar($token);
-
         $ttlClause = self::TTL_SECONDS > 0
             ? "AND ut.Fecha > (NOW() - INTERVAL " . (int) self::TTL_SECONDS . " SECOND)"
             : "";
@@ -100,7 +113,7 @@ class Token
                 u.NdeCliente
             FROM usuarios_token AS ut
             JOIN usuarios AS u ON ut.UsuarioId = u.id
-            WHERE ut.Token = '" . $tokenEsc . "'
+            WHERE " . self::condicion($token, $db, 'ut') . "
               AND ut.Estado = 'Activo'
               $ttlClause
             LIMIT 1
@@ -112,6 +125,22 @@ class Token
             conexion::$clienteLog = (int) $resp[0]['NdeCliente'];
         }
 
+        if ($resp && isset($resp[0])) {
+            self::marcarUso((int) $resp[0]['TokenId'], $db);
+        }
+
         return ($resp && isset($resp[0])) ? $resp[0] : null;
+    }
+
+    // Último uso, para que en la ficha del cliente se vea si la integración anda. Como mucho una
+    // escritura cada 10 minutos por token. Nunca corta el pedido si falla.
+    private static function marcarUso(int $tokenId, conexion $db): void
+    {
+        try {
+            $db->nonQuery("UPDATE usuarios_token SET UltimoUso = NOW()
+                           WHERE TokenId = $tokenId AND (UltimoUso IS NULL OR UltimoUso < NOW() - INTERVAL 10 MINUTE)");
+        } catch (Throwable $e) {
+            // sin columna UltimoUso o base ocupada: no importa
+        }
     }
 }

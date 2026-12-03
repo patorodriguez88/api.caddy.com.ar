@@ -1,6 +1,7 @@
 <?php
 require_once "conexion/conexion.php";
 require_once "respuestas.class.php";
+require_once __DIR__ . '/token.class.php';
 require_once "pricing.class.php";
 date_default_timezone_set('America/Argentina/Cordoba');
 
@@ -351,7 +352,7 @@ class RatesV2 extends conexion
     private function buscarToken()
     {
         $q = "SELECT TokenId,UsuarioId,Estado FROM usuarios_token
-          WHERE Token = '" . parent::escapar($this->token) . "' AND Estado = 'Activo'";
+          WHERE " . Token::condicion((string) $this->token, $this) . " AND Estado = 'Activo'";
         $resp = parent::obtenerDatos($q);
         return $resp ? $resp : 0;
     }

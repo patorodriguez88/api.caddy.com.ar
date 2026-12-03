@@ -16,6 +16,7 @@
  */
 require_once __DIR__ . "/../conexion/conexion.php";
 require_once __DIR__ . "/respuestas.class.php";
+require_once __DIR__ . "/token.class.php";
 date_default_timezone_set('America/Argentina/Cordoba');
 
 /**
@@ -580,7 +581,7 @@ class RatesLegacy extends conexion
     {
         $q = "SELECT TokenId,UsuarioId,Estado
               FROM usuarios_token
-              WHERE Token = '" . parent::escapar($this->token) . "'
+              WHERE " . Token::condicion((string) $this->token, $this) . "
                 AND Estado = 'Activo'";
         $resp = parent::obtenerDatos($q);
         return $resp ? $resp : 0;
