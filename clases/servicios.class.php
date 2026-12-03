@@ -9,6 +9,7 @@ if (function_exists('opcache_invalidate')) {
 }
 // require_once "../conexion/conexion.php";
 require_once "respuestas.class.php";
+require_once __DIR__ . '/token.class.php';
 require_once "pricing.class.php";
 require_once __DIR__ . "/acentos.php";
 
@@ -1229,7 +1230,7 @@ class servicios extends conexion
 
     private function buscarToken()
     {
-        $query = "SELECT TokenId,UsuarioId,Estado from usuarios_token WHERE Token = '" . parent::escapar($this->token) . "' AND Estado = 'Activo'";
+        $query = "SELECT TokenId,UsuarioId,Estado from usuarios_token WHERE " . Token::condicion((string) $this->token, $this) . " AND Estado = 'Activo'";
         $resp = parent::obtenerDatos($query);
 
         if ($resp) {
