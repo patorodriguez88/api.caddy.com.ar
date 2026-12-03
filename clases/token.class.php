@@ -137,8 +137,11 @@ class Token
     private static function marcarUso(int $tokenId, conexion $db): void
     {
         try {
-            $db->nonQuery("UPDATE usuarios_token SET UltimoUso = NOW()
-                           WHERE TokenId = $tokenId AND (UltimoUso IS NULL OR UltimoUso < NOW() - INTERVAL 10 MINUTE)");
+            // Hora de Córdoba desde PHP: el NOW() de MySQL en el hosting tiene otra zona.
+            $ahora = date('Y-m-d H:i:s');
+            $hace10 = date('Y-m-d H:i:s', time() - 600);
+            $db->nonQuery("UPDATE usuarios_token SET UltimoUso = '$ahora'
+                           WHERE TokenId = $tokenId AND (UltimoUso IS NULL OR UltimoUso < '$hace10')");
         } catch (Throwable $e) {
             // sin columna UltimoUso o base ocupada: no importa
         }
