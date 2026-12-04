@@ -65,6 +65,24 @@ class TiendanubeTracking extends conexion
         return $textos[$status] ?? $estado;
     }
 
+    /**
+     * Dónde ocurrió el evento: la entrega (o el intento) en la localidad del destinatario; el resto
+     * en nuestra base de Córdoba, que es donde se recibe y se arma el reparto.
+     */
+    private static function direccion(string $status, array $f): string
+    {
+        if (in_array($status, ['delivered', 'delivery_attempt_failed'], true)) {
+            $lugar = trim(implode(', ', array_filter([
+                trim((string)($f['LocalidadDestino'] ?? '')),
+                trim((string)($f['ProvinciaDestino'] ?? '')),
+            ])));
+            if ($lugar !== '') {
+                return $lugar . ', Argentina';
+            }
+        }
+        return 'Córdoba, Córdoba, Argentina';
+    }
+
     public function procesar(): array
     {
         $inicio = time();
@@ -73,13 +91,15 @@ class TiendanubeTracking extends conexion
                  . "'En Transito','Entregado al Cliente','No se pudo entregar','Devuelto al Cliente'";
         $filas = $this->obtenerDatos(
             "SELECT s.id, s.CodigoSeguimiento, s.Fecha, s.Hora, s.Estado, s.Observaciones,
-                    p.NumeroComprobante AS order_id, c.user_id_tn, c.token_tiendanube
+                    p.NumeroComprobante AS order_id, c.user_id_tn, c.token_tiendanube,
+                    p.LocalidadDestino, p.ProvinciaDestino
                FROM Seguimiento s
                JOIN PreVenta p ON p.CodigoSeguimiento = s.CodigoSeguimiento
                               AND p.TipoDeComprobante = 'API_TIENDANUBE' AND p.Eliminado = 0
                JOIN Clientes c ON c.id = p.NCliente
                LEFT JOIN TiendaNube_tracking t ON t.seguimiento_id = s.id
-              WHERE t.id IS NULL
+              -- Sin informar, o rechazados por faltar 'address' (oct-nov 2026, antes de mandarla): se reintentan.
+              WHERE (t.id IS NULL OR (t.http = 422 AND t.respuesta LIKE '%\"address\"%'))
                 AND s.Fecha >= '" . self::DESDE . "'
                 AND s.Estado IN ($estados)
               ORDER BY s.Fecha, s.Hora, s.id
@@ -118,6 +138,8 @@ class TiendanubeTracking extends conexion
             $evento = [
                 'status'      => $status,
                 'description' => self::descripcion($status, (string)$f['Estado']),
+                // TN lo exige (string, no vacío): si falta responde 422 "address must be a string".
+                'address'     => self::direccion($status, $f),
                 'happened_at' => date('c', strtotime($fecha)),
             ];
             [$http, $body] = $this->tn('POST', "/$store/orders/$orderId/fulfillment-orders/$foId/tracking-events", $token, $evento);
@@ -180,10 +202,12 @@ class TiendanubeTracking extends conexion
     private function registrar(array $f, string $orderId, string $store, string $foId, ?string $status, int $http, string $respuesta): void
     {
         $this->nonQuery(
-            "INSERT IGNORE INTO TiendaNube_tracking (seguimiento_id, codigo, order_id, store_id, fo_id, status, http, respuesta)
+            "INSERT INTO TiendaNube_tracking (seguimiento_id, codigo, order_id, store_id, fo_id, status, http, respuesta)
              VALUES ('" . (int)$f['id'] . "', '" . $this->escapar($f['CodigoSeguimiento']) . "', '$orderId', '$store',
                      '" . $this->escapar($foId) . "', '" . $this->escapar((string)$status) . "', '$http',
-                     '" . $this->escapar($respuesta) . "')"
+                     '" . $this->escapar($respuesta) . "')
+             ON DUPLICATE KEY UPDATE fo_id = VALUES(fo_id), status = VALUES(status), http = VALUES(http),
+                                     respuesta = VALUES(respuesta), created_at = CURRENT_TIMESTAMP"
         );
     }
 }
