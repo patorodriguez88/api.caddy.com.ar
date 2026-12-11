@@ -60,6 +60,112 @@ class servicios extends conexion
         return $fallback;
     }
 
+    // ---- Localidad de destino con el nombre de nuestra tabla Localidades (11/12/2026) ----
+    // Misma regla que el sistema (SistemaTriangular/Logistica/Proceso/php/plan_salidas_lib.php →
+    // ps_resolver_localidad): la usa el Plan de Salidas para la fecha prometida, y una localidad que no
+    // reconocemos ("Colón", "Punilla", "JAB") se promete con el tope de 72 h. Si se cambia acá, cambiarla allá.
+    private static function normLoc($t): string
+    {
+        $t = mb_strtolower(trim((string)$t), 'UTF-8');
+        $t = strtr($t, ['á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'ü' => 'u', 'ñ' => 'n', 'à' => 'a', 'è' => 'e', 'ì' => 'i', 'ò' => 'o', 'ù' => 'u']);
+        $t = preg_replace('/[^a-z0-9]+/', ' ', $t);
+        return trim(preg_replace('/\s+/', ' ', $t));
+    }
+
+    private static function esCapital($localidad, $cp = ''): bool
+    {
+        if (in_array(self::normLoc($localidad), ['cordoba', 'cordoba capital', 'capital', 'cba', 'cba capital', 'cordoba cap', 'ciudad de cordoba'], true)) return true;
+        foreach ([(string)$cp, (string)$localidad] as $t) {
+            if (preg_match('/(?:^|[^0-9])(50(?:[01]\d|2[0-3]))(?:[^0-9]|$)/', $t)) return true;
+        }
+        return false;
+    }
+
+    private $localidadesCache = null;
+
+    // ['mapa' => [nombre normalizado o alias => id], 'nombres' => [id => Localidad], 'cp' => [cp => [Localidad]],
+    //  'propios' => [nombre normalizado de Localidades (≥ 4 letras) => id]]
+    private function localidadesConocidas(): array
+    {
+        if ($this->localidadesCache !== null) return $this->localidadesCache;
+        $mapa = $nombres = $cp = $propios = [];
+        foreach (parent::obtenerDatos("SELECT id, Localidad, Cp FROM Localidades") as $r) {
+            $id = (int)$r['id'];
+            $nombres[$id] = $r['Localidad'];
+            $n = self::normLoc($r['Localidad']);
+            if ($n !== '' && !isset($mapa[$n])) $mapa[$n] = $id;
+            if (strlen($n) >= 4 && !isset($propios[$n])) $propios[$n] = $id; // para buscar en el domicilio: sin alias
+            $c = preg_replace('/\D/', '', (string)$r['Cp']);
+            if ($c !== '') $cp[$c][] = $r['Localidad'];
+        }
+        try {
+            foreach (parent::obtenerDatos("SELECT Alias, idLocalidad FROM localidades_alias") as $r) {
+                if (!isset($mapa[$r['Alias']])) $mapa[$r['Alias']] = (int)$r['idLocalidad'];
+            }
+        } catch (\Throwable $e) {
+            // sin la tabla de alias (migración del sistema 2026_12_10_localidades_alias_mapa.sql)
+        }
+        return $this->localidadesCache = ['mapa' => $mapa, 'nombres' => $nombres, 'cp' => $cp, 'propios' => $propios];
+    }
+
+    // Localidad escrita en el domicilio: con comas, la primera después de la calle; sin comas, la del final.
+    private function localidadEnDomicilio(string $domicilio): string
+    {
+        $L = $this->localidadesConocidas();
+        $partes = array_map('trim', explode(',', $domicilio));
+        $sinComas = count($partes) === 1;
+        if (!$sinComas) array_shift($partes);
+        $d = ' ' . self::normLoc(implode(' ', $partes)) . ' ';
+        if (trim($d) === '') return '';
+        $nombres = array_keys($L['propios']);
+        usort($nombres, fn($a, $b) => strlen($b) <=> strlen($a));
+        $mejor = '';
+        $mejorPos = null;
+        foreach ($nombres as $n) {
+            $p = $sinComas ? strrpos($d, " $n ") : strpos($d, " $n ");
+            if ($p === false || ($sinComas && $p === 0)) continue;
+            $clave = $sinComas ? $p + strlen($n) : -$p;
+            if ($mejorPos === null || $clave > $mejorPos) { $mejorPos = $clave; $mejor = $L['nombres'][$L['propios'][$n]] ?? ''; }
+        }
+        if ($mejor !== '') return $mejor;
+        foreach ($partes as $parte) if (self::esCapital($parte)) return 'Córdoba';
+        return '';
+    }
+
+    private function resolverLocalidad(string $ciudad, string $cp, string $domicilio): string
+    {
+        try {
+            $L = $this->localidadesConocidas();
+        } catch (\Throwable $e) {
+            return '';
+        }
+        $ciudad = trim($ciudad);
+        $cpN = preg_replace('/\D/', '', $cp);
+        $cpCapital = $cpN !== '' && self::esCapital('', $cpN);
+        $ciudadCapital = $ciudad !== '' && self::esCapital($ciudad);
+        if ($ciudad !== '' && !$ciudadCapital) {
+            $id = $L['mapa'][self::normLoc($ciudad)] ?? null;
+            if ($id !== null) {
+                $n = $L['nombres'][$id] ?? '';
+                if (self::esCapital($n)) return 'Córdoba';
+                return self::normLoc($n) === self::normLoc($ciudad) ? $ciudad : $n;
+            }
+            if (preg_match('/^[A-Za-z]{3}$/', $ciudad)) $ciudad = ''; // final de un CP argentino (X5000JJO)
+        }
+        if ($ciudadCapital && ($cpN === '' || $cpCapital)) return 'Córdoba';
+        if ($cpCapital && $ciudad === '') return 'Córdoba';
+        $partesDom = array_map([self::class, 'normLoc'], explode(',', $domicilio));
+        if ($ciudad !== '' && !$ciudadCapital && count($partesDom) > 2 && $partesDom[1] === self::normLoc($ciudad)) return '';
+        $enDom = $this->localidadEnDomicilio($domicilio);
+        if ($enDom !== '') return self::esCapital($enDom) ? 'Córdoba' : $enDom;
+        if ($cpCapital) return $ciudad === '' ? 'Córdoba' : '';
+        if (isset($L['cp'][$cpN]) && count($L['cp'][$cpN]) === 1) {
+            $n = $L['cp'][$cpN][0];
+            return self::esCapital($n) ? 'Córdoba' : $n;
+        }
+        return '';
+    }
+
     function get_nombre_dia($fecha)
     {
         $fechats = strtotime($fecha); //pasamos a timestamp
@@ -621,6 +727,13 @@ class servicios extends conexion
         }
         if (isset($datos['CodigoPostal'])) {
             $this->codigoPostal = $datos['CodigoPostal'];
+        }
+        // Localidad con el nombre de nuestra tabla Localidades (11/12/2026): "LA CALERA" + 5151 → La Calera,
+        // "Córdoba" + 5010 → Córdoba, "CORDOBA" + 5111 → Rio Ceballos (mandaron la provincia). Si no se reconoce,
+        // queda la que vino y el sistema la muestra en Logística → Plan de Salidas para vincularla.
+        $localidadConocida = $this->resolverLocalidad((string)$this->ciudad, (string)$this->codigoPostal, (string)$this->direccion);
+        if ($localidadConocida !== '') {
+            $this->ciudad = $localidadConocida;
         }
 
         // OBSERVACIONES
