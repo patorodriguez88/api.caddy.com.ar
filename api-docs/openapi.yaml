@@ -1,0 +1,1246 @@
+openapi: 3.0.3
+
+info:
+  title: Caddy API
+  description: |
+    API de integración de Caddy Logística para creación de envíos,
+    consulta de tarifas, seguimiento y descarga de etiquetas.
+
+    **Autenticación**
+
+    - Primero obtené un token usando `POST /auth`.
+    - Luego enviá ese token en el header:
+
+      `X-Api-Token: Bearer {tu_token}`
+
+    > Importante: actualmente **no** se utiliza el header `Authorization`,
+    > solo `X-Api-Token`.
+
+    > El token **no caduca por tiempo**: es válido mientras el usuario esté
+    > activo. `POST /auth` te devuelve el token vigente (si ya tenés uno) o
+    > uno nuevo. El campo `expires_in` se mantiene por compatibilidad pero
+    > es informativo.
+
+    **Cotización: qué endpoint usar**
+
+    - `GET /rates` — N bultos **idénticos** (mismas medidas), por querystring.
+    - `GET /rates_v3` — igual que `GET /rates` (modo simple).
+    - `POST /rates_v3` — varios bultos con **medidas distintas** en una sola
+      llamada (body JSON con un arreglo `bultos`).
+    - `POST /rates` **no existe** y responde `405` (la respuesta incluye un
+      `hint` apuntando a `POST /rates_v3`).
+    - `GET /rates_v2` — endpoint legacy, equivalente a `GET /rates`.
+      Autenticación por `?token=` en la query.
+
+    **`cantidad` / `bultos`**
+
+    En `GET /rates` y `GET /rates_v3`, `cantidad` (alias: `bultos`) es la
+    **cantidad de bultos físicos idénticos a despachar**, NO la cantidad de
+    unidades de producto del pedido. Si el pedido viaja en una sola caja,
+    enviá `cantidad=1` con el peso y el volumen ya combinados.
+
+    **Precios y descuento por volumen**
+
+    Todo envío o cotización con más de un bulto (`Cantidad > 1` en
+    `POST /servicios`, `cantidad`/`bultos` en `GET /rates` o `GET /rates_v3`,
+    o el arreglo `bultos[]` en `POST /rates_v3`) aplica automáticamente un
+    descuento por volumen. Los bultos se ordenan de mayor a menor tarifa
+    individual y se aplica:
+
+    | Bulto (ordenado por tarifa, de mayor a menor) | % aplicado |
+    |---|---|
+    | 1º (el más caro) | 100% |
+    | 2º | 0% (bonificado) |
+    | 3º en adelante | 50% de su propia tarifa |
+
+    Ejemplo con una tarifa base de $100 por bulto: 1 bulto = $100,
+    2 bultos = $100, 3 bultos = $150, 4 bultos = $200.
+
+    Es automático, no requiere ningún parámetro adicional, y se aplica
+    por igual a bultos idénticos y a bultos de tamaños distintos (ver
+    `Box[]` heterogéneo en `POST /servicios`). La tarifa que devuelven
+    `GET /rates` / `POST /rates_v3` para un conjunto de bultos siempre
+    coincide con lo que después se cobra al crear el envío real con
+    `POST /servicios`.
+
+    **Volumen máximo por bulto**
+
+    Un bulto se cotiza hasta **512.000 cm³** (largo × ancho × alto, en cm).
+    Por encima de ese volumen la API responde `400` con un mensaje que lo
+    indica: hay que dividir el envío en varios bultos (`POST /rates_v3`).
+
+    **User-Agent**
+
+    Los requests sin header `User-Agent` (o con `User-Agent: curl/...`) son
+    rechazados por el firewall con `406 Not Acceptable`. Enviá un
+    `User-Agent` que identifique tu integración.
+
+    **Caché**
+
+    Las respuestas son dinámicas y se sirven con `Cache-Control: no-store`.
+    Cada cotización tiene que pedirse de nuevo; no cachees la respuesta de
+    `GET /rates` por querystring.
+
+    **Cancelar un envío**
+
+    `POST /anular` cancela un envío por su código de seguimiento, según dónde esté:
+
+    | Dónde está el envío | Qué pasa | Cargo |
+    |---|---|---|
+    | Caddy todavía no lo aceptó | Se elimina | Sin cargo |
+    | Aceptado, todavía no salió | Se elimina | Sin cargo |
+    | Ya salió (lo tiene un repartidor o ya tuvo una visita) | No se borra: queda **"Cancelado por el cliente"**, el repartidor recibe el aviso en la app y el paquete vuelve al depósito | Se cobra el viaje |
+    | Entregado o devuelto | No se puede cancelar (`409`) | — |
+
+    El estado "Cancelado por el cliente" (slug `cancelled_by_sender`) se informa
+    por webhook a los clientes que tienen activo el webhook de estados.
+
+    **Estado del servicio**
+
+    Estado en vivo de todos los endpoints (producción y sandbox), con
+    latencia y uptime 24h / 7d:
+    [api.caddy.com.ar/api/status.php](https://api.caddy.com.ar/api/status.php).
+    Para chequeos automáticos:
+    `GET https://api.caddy.com.ar/api/status.php?format=json` — devuelve
+    HTTP `503` si hay una caída o si el monitor quedó sin datos.
+  version: 26.12.8
+  contact:
+    name: Caddy Logística
+    url: https://api.caddy.com.ar/api-docs/contact
+    email: prodriguez@caddy.com.ar
+  x-release-notes:
+    26.12.8:
+      date: 2026-12-11
+      changes:
+        - "Nuevo endpoint `POST /anular` para cancelar un envío por su código de seguimiento. Si Caddy todavía no lo aceptó o no salió, se elimina sin cargo. Si ya salió (lo tiene un repartidor o ya tuvo una visita), queda \"Cancelado por el cliente\", vuelve al depósito y se cobra el viaje. Entregado o devuelto: `409`. Se puede reintentar: un envío ya cancelado responde `etapa: ya_anulado`."
+        - "Nuevo estado de seguimiento \"Cancelado por el cliente\" (`cancelled_by_sender`), informado por webhook a los clientes con el webhook de estados activo."
+        - "Compatibilidad: ninguna integración existente necesita cambiar su request."
+    26.12.7:
+      date: 2026-08-31
+      changes:
+        - "Nuevo panel de estado en vivo de los endpoints (producción y sandbox) con latencia y uptime: https://api.caddy.com.ar/api/status.php — y `?format=json` para monitoreo automático (responde `503` ante una caída)."
+        - "El token de API dejó de caducar por tiempo. Antes vencía a las 24hs y eso cortaba a las integraciones que guardan un token y lo reutilizan; ahora vale mientras el usuario esté activo. `POST /auth` reutiliza el token vigente en vez de emitir uno nuevo. El campo `expires_in` se mantiene por compatibilidad pero es informativo."
+        - "`GET /rates_v3` sin token ahora responde `401` limpio (antes, en ese caso puntual, devolvía un error de servidor)."
+        - "Se documenta que el firewall también rechaza con `406` los requests con `User-Agent: curl/...`."
+        - "Compatibilidad: ninguna integración existente necesita cambiar su request."
+    26.12.6:
+      date: 2026-08-28
+      changes:
+        - "Se aclara que `cantidad` (en `GET /rates` / `GET /rates_v3`) es la cantidad de **bultos físicos idénticos** a despachar, no la cantidad de unidades de producto del pedido."
+        - "`GET /rates`, `GET /rates_v2` y `GET /rates_v3` aceptan `bultos` como alias de `cantidad` (si viene `cantidad`, gana `cantidad`)."
+        - "Se documenta el volumen máximo cotizable por bulto (512.000 cm³) y la respuesta `400` cuando se supera."
+        - "Se documentan `GET /rates_v3` (modo simple, N bultos idénticos) y `POST /rates_v3` (multibulto, medidas distintas). La cotización multibulto se sirve en `/rates_v3`; `POST /rates` responde `405` con un `hint` que apunta a `POST /rates_v3` (antes la doc lo mostraba como endpoint multibulto)."
+        - "El `405` de `GET /rates` y `GET /rates_v2` incluye ahora `result.metodos_permitidos` y `result.hint`."
+        - "Se corrige el bloque `Totales` de la respuesta multibulto: las claves reales son `Valor_Declarado`, `Tarifa`, `Seguro`, `Total` (no `*_Total`)."
+        - "Compatibilidad: ninguna integración existente necesita cambiar su request."
+    26.12.5:
+      date: 2026-07-24
+      changes:
+        - "`POST /servicios` ahora acepta bultos de tamaños distintos en `Box[]` (antes solo tomaba el primer elemento). Ver la sección \"Precios y descuento por volumen\" y el schema `ServicioCreacionRequest`."
+        - "Se unifica y hace universal el descuento por volumen (1º bulto 100%, 2º bonificado, 3º en adelante 50%): antes solo existía parcialmente para FLEX en Capital en `GET /rates`, y nunca se aplicaba al cobrar en `POST /servicios`. Ahora `GET /rates`, `POST /rates_v3` y `POST /servicios` usan siempre el mismo cálculo."
+        - "La cotización multibulto agrega `Tarifa_Lista` por bulto en la respuesta (precio sin descuento), junto al `Tarifa` ya descontado."
+        - "Compatibilidad: ninguna integración existente necesita cambiar su request. El único cambio observable es que los envíos de 2 o más bultos van a costar menos automáticamente a partir de esta versión."
+    26.12.4:
+      date: 2026-07-24
+      changes:
+        - Se corrige el path del endpoint de etiquetas, que es `GET /etiqueta` (singular). La doc tenía un error de tipeo y mostraba `/etiquetas`.
+        - "`POST /auth` ahora siempre incluye `expires_in` en la respuesta (antes no se devolvía pese a estar documentado)."
+        - "`GET /etiqueta`: se documenta la respuesta en formato ZPL (`text/plain`) y se corrige el código de \"no encontrado\" de 404 a 204."
+    26.12.2:
+      date: 2025-12-11
+      changes:
+        - Se agrega cotización de tarifas múltiples por bultos.
+    26.12.1:
+      date: 2025-12-04
+      changes:
+        - Segunda versión pública de la API Caddy.
+        - Endpoint de autenticación `POST /auth` para generar tokens.
+        - Endpoint `POST /servicios` para crear nuevos envíos.
+        - Endpoint `GET /servicios` para listar envíos del cliente.
+        - Endpoint `GET /servicios?codigo=...` para ver el seguimiento por código.
+        - Endpoint `GET /servicios?idProveedor=...` para ver seguimiento por id de proveedor.
+        - Endpoint `GET /rates` para cotizar tarifas.
+        - Endpoint `GET /etiquetas` para descargar etiquetas en PDF.
+
+servers:
+  - url: https://api.caddy.com.ar/sandbox
+    description: Sandbox (testing)
+  - url: https://api.caddy.com.ar/api
+    description: Producción
+
+externalDocs:
+  description: Estado del servicio — uptime y latencia de los endpoints en vivo
+  url: https://api.caddy.com.ar/api/status.php
+
+tags:
+  - name: Auth
+    description: Autenticación y obtención de tokens de API.
+  - name: Servicios
+    description: Creación, cancelación y seguimiento de envíos.
+  - name: Tarifas
+    description: Cotización de tarifas de envío.
+  - name: Etiquetas
+    description: Descarga de etiquetas de envíos.
+  - name: Warehouse
+    description: "Movimientos de warehouse (Wepoint): inn/out/crossdock/send."
+
+paths:
+  /auth:
+    post:
+      tags: [Auth]
+      summary: Obtiene un token de API
+      description: >
+        Genera un token de acceso para utilizar el resto de los endpoints.
+        El cliente debe autenticarse con su usuario y contraseña provistos por Caddy.
+        Si el usuario ya tiene un token activo, se devuelve ese mismo (el token
+        no caduca por tiempo); si no, se genera uno nuevo.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [usuario, password]
+              properties:
+                usuario:
+                  type: string
+                  example: cliente@caddy.com.ar
+                password:
+                  type: string
+                  format: password
+                  example: "MiClaveSecreta123"
+      responses:
+        "200":
+          description: Token generado correctamente.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "400":
+          description: Faltan datos o formato inválido.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Usuario o contraseña incorrectos.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /servicios:
+    get:
+      tags: [Servicios]
+      summary: Lista de servicios o seguimiento puntual
+      description: |
+        Este endpoint tiene **tres usos** según los parámetros:
+
+        1. **Listado paginado** de envíos del cliente:
+           - Usar `page` y `estado`.
+
+        2. **Seguimiento por Código de Seguimiento**:
+           - Usar `id`.
+
+        3. **Seguimiento por Código de Proveedor**:
+           - Usar `idProveedor`.
+
+        > Solo se debe usar **una modalidad por request**.
+      security:
+        - ApiToken: []
+      parameters:
+        - name: page
+          in: query
+          description: Número de página para el listado de envíos.
+          required: false
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: estado
+          in: query
+          description: >
+            Estado logístico del envío para el listado.
+            Internamente se filtra por `TransClientes.Entregado` (0/1).
+          required: false
+          schema: { type: string, example: "0" }
+        - name: id
+          in: query
+          description: Código de seguimiento para obtener el detalle de seguimiento.
+          required: false
+          schema: { type: string, example: "N7SHCK1JY" }
+        - name: idProveedor
+          in: query
+          description: Código del proveedor (tu identificador interno) para consultar seguimiento.
+          required: false
+          schema: { type: string, example: "ORD-12345" }
+      responses:
+        "200":
+          description: Respuesta exitosa (listado o seguimiento).
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/ServiciosListadoResponse"
+                  - $ref: "#/components/schemas/SeguimientoResponse"
+        "204":
+          description: No se encontraron datos con los filtros/parámetros enviados.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "400":
+          description: Faltan parámetros o combinación inválida.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Token ausente o inválido.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+    post:
+      tags: [Servicios]
+      summary: Crea un nuevo envío
+      description: |
+        Crea un nuevo envío (PreVenta) asociado al cliente del token.
+
+        Calcula automáticamente la tarifa en base a las dimensiones, peso,
+        código postal y servicio seleccionado (incluye lógica FLEX), aplicando
+        el descuento por volumen cuando corresponde (ver "Precios y descuento
+        por volumen" al principio de esta documentación).
+
+        **Bultos de distinto tamaño (`Box[]`)**
+
+        - `Box` con **1 elemento** y `Cantidad` mayor a 1: se asume que todos
+          los bultos son idénticos a ese elemento (comportamiento de siempre,
+          sin cambios para integraciones existentes).
+        - `Box` con **exactamente `Cantidad` elementos**: cada uno puede tener
+          sus propias dimensiones, peso y `ValorDeclarado` — para envíos con
+          paquetes de tamaños distintos en un mismo pedido.
+        - Cualquier otra combinación devuelve `400`.
+      security:
+        - ApiToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ServicioCreacionRequest"
+            examples:
+              bultosIdenticos:
+                summary: Bultos idénticos (modo de siempre)
+                value:
+                  NombreCompleto: "Elsa Fig"
+                  Direccion: "Turrado Juarez 1377"
+                  Ciudad: "Córdoba"
+                  CodigoPostal: "5000"
+                  Cantidad: 3
+                  Box:
+                    - { Length: 30, Width: 20, Height: 15, Weight: 2.5 }
+              bultosHeterogeneos:
+                summary: Bultos de tamaños distintos (nuevo)
+                value:
+                  NombreCompleto: "Elsa Fig"
+                  Direccion: "Turrado Juarez 1377"
+                  Ciudad: "Córdoba"
+                  CodigoPostal: "5000"
+                  Cantidad: 3
+                  Box:
+                    - { Length: 50, Width: 50, Height: 50, Weight: 10, ValorDeclarado: 30000 }
+                    - { Length: 10, Width: 10, Height: 10, Weight: 1 }
+                    - { Length: 30, Width: 20, Height: 20, Weight: 3 }
+              valorDeclaradoConPrioridadPorBulto:
+                summary: "ValorDeclarado a nivel envío Y por bulto (gana el del bulto)"
+                value:
+                  NombreCompleto: "Elsa Fig"
+                  Direccion: "Turrado Juarez 1377"
+                  Ciudad: "Córdoba"
+                  CodigoPostal: "5000"
+                  Cantidad: 2
+                  ValorDeclarado: 10000
+                  Box:
+                    - { Length: 10, Width: 10, Height: 10, Weight: 10, ValorDeclarado: 5233 }
+                # Nota: como Box[0] trae su propio ValorDeclarado (5233), ese es el que
+                # se usa para AMBOS bultos (se replican, es 1 solo elemento en Box) — el
+                # 10000 de nivel envío queda ignorado. El ValorDeclarado de la respuesta
+                # da 10466 (5233 x 2), no 20000 ni 10000.
+      responses:
+        "200":
+          description: Envío creado correctamente.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServicioCreacionResponse"
+        "400":
+          description: Datos incompletos o inválidos.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Token ausente o inválido.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Error interno al registrar la venta.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /rates:
+    get:
+      tags: [Tarifas]
+      summary: Cotiza N bultos idénticos (querystring)
+      description: |
+        Cotización simple por querystring. Cotiza `cantidad` (o su alias
+        `bultos`) bultos idénticos en dimensiones, peso y valor declarado, y
+        aplica el descuento por volumen (ver "Precios y descuento por volumen").
+
+        `cantidad` es la cantidad de **bultos físicos** a despachar, **no** la
+        cantidad de unidades de producto del pedido. Si el pedido viaja en una
+        sola caja, enviá `cantidad=1` con el peso y el volumen ya combinados.
+
+        Para cotizar varios bultos con medidas distintas, usá `POST /rates_v3`.
+        Existe también `GET /rates_v2` (legacy, autenticación por `?token=` en
+        la query), equivalente a `GET /rates`.
+      security:
+        - ApiToken: []
+      parameters:
+        - name: cp
+          in: query
+          description: Código postal de destino.
+          required: false
+          schema: { type: string, example: "5000" }
+        - name: CodigoPostal
+          in: query
+          description: Alias de `cp`. Se usa si `cp` no está presente.
+          required: false
+          schema: { type: string, example: "5000" }
+        - name: length
+          in: query
+          description: Largo del bulto (en cm).
+          required: true
+          schema: { type: number, format: float, example: 30 }
+        - name: width
+          in: query
+          description: Ancho del bulto (en cm).
+          required: true
+          schema: { type: number, format: float, example: 20 }
+        - name: height
+          in: query
+          description: Alto del bulto (en cm).
+          required: true
+          schema: { type: number, format: float, example: 15 }
+        - name: weight
+          in: query
+          description: Peso del bulto (en kg).
+          required: true
+          schema: { type: number, format: float, example: 2.5 }
+        - name: localidad
+          in: query
+          description: Nombre de la localidad de destino (opcional, informativo).
+          required: false
+          schema: { type: string, example: "Córdoba" }
+        - name: servicio
+          in: query
+          description: "Tipo de servicio (1=Normal / 3=FLEX)."
+          required: false
+          schema: { type: integer, default: 1, example: 1 }
+        - name: cantidad
+          in: query
+          description: >
+            Cantidad de bultos físicos idénticos a despachar. NO es la cantidad
+            de unidades de producto del pedido. La API cotiza esa cantidad de
+            bultos idénticos y aplica el descuento por volumen. Para un pedido
+            que viaja en una sola caja, enviar cantidad=1 con el peso y el
+            volumen combinados.
+          required: false
+          schema: { type: integer, default: 1, example: 1 }
+        - name: bultos
+          in: query
+          description: Alias de `cantidad`. Se usa si `cantidad` no está presente.
+          required: false
+          schema: { type: integer, default: 1, example: 1 }
+        - name: valorDeclarado
+          in: query
+          description: Valor declarado (para seguro).
+          required: false
+          schema: { type: number, format: float, default: 0, example: 15000 }
+        - name: flex
+          in: query
+          description: "Flag FLEX. 0=normal, 1=FLEX."
+          required: false
+          schema: { type: integer, default: 0, example: 0 }
+      responses:
+        "200":
+          description: Cotización generada correctamente.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RateResponse"
+        "400":
+          description: >
+            Parámetros faltantes, sin tarifa configurada para ese CP, o el
+            volumen del bulto (largo×ancho×alto) supera el máximo cotizable
+            en un solo bulto (512.000 cm³).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Token ausente o inválido.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "405":
+          description: >
+            Método no permitido: `/rates` solo acepta `GET`. Para cotizar
+            varios bultos con medidas distintas usá `POST /rates_v3`. La
+            respuesta `405` incluye `result.metodos_permitidos` y
+            `result.hint`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /rates_v3:
+    get:
+      tags: [Tarifas]
+      summary: Cotiza N bultos idénticos (querystring)
+      description: |
+        Igual que `GET /rates`: cotiza `cantidad` (o su alias `bultos`) bultos
+        idénticos. `cantidad` = cantidad de bultos físicos, no unidades de
+        producto.
+      security:
+        - ApiToken: []
+      parameters:
+        - name: cp
+          in: query
+          description: "Código postal de destino (alias del parámetro: CodigoPostal)."
+          required: false
+          schema: { type: string, example: "5000" }
+        - name: length
+          in: query
+          description: Largo del bulto (en cm).
+          required: true
+          schema: { type: number, format: float, example: 30 }
+        - name: width
+          in: query
+          description: Ancho del bulto (en cm).
+          required: true
+          schema: { type: number, format: float, example: 20 }
+        - name: height
+          in: query
+          description: Alto del bulto (en cm).
+          required: true
+          schema: { type: number, format: float, example: 15 }
+        - name: weight
+          in: query
+          description: Peso del bulto (en kg).
+          required: true
+          schema: { type: number, format: float, example: 2.5 }
+        - name: servicio
+          in: query
+          description: "Tipo de servicio (1=Normal / 3=FLEX)."
+          required: false
+          schema: { type: integer, default: 1, example: 1 }
+        - name: cantidad
+          in: query
+          description: >
+            Cantidad de bultos físicos idénticos. NO es la cantidad de unidades
+            de producto. Alias del parámetro: bultos.
+          required: false
+          schema: { type: integer, default: 1, example: 1 }
+        - name: bultos
+          in: query
+          description: Alias de `cantidad`.
+          required: false
+          schema: { type: integer, default: 1, example: 1 }
+        - name: valorDeclarado
+          in: query
+          description: Valor declarado (para seguro). 0 = sin seguro.
+          required: false
+          schema: { type: number, format: float, default: 0, example: 15000 }
+        - name: flex
+          in: query
+          description: "Flag FLEX. 0=normal, 1=FLEX."
+          required: false
+          schema: { type: integer, default: 0, example: 0 }
+      responses:
+        "200":
+          description: Cotización generada correctamente.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RateResponse"
+        "400":
+          description: >
+            Parámetros faltantes, sin tarifa para ese CP, o volumen del bulto
+            mayor a 512.000 cm³.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Token ausente o inválido.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+    post:
+      tags: [Tarifas]
+      summary: Cotiza múltiples bultos con medidas distintas
+      description: |
+        Cotiza **múltiples bultos** en un mismo pedido de cotización.
+
+        - Cada bulto puede tener **dimensiones, peso y valor declarado** distintos.
+        - Se aplica el descuento por volumen sobre el conjunto de bultos.
+        - En la respuesta se devuelve el detalle por bulto y un bloque de totales.
+        - Cada bulto se cotiza hasta 512.000 cm³; por encima, `400`.
+      security:
+        - ApiToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RateMultipleRequest"
+      responses:
+        "200":
+          description: Cotización generada correctamente.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RateMultipleResponse"
+        "400":
+          description: Body inválido, faltan datos de bultos, o un bulto supera 512.000 cm³.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Token ausente o inválido.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /anular:
+    post:
+      tags: [Servicios]
+      summary: Cancela un envío
+      description: |
+        Cancela un envío del cliente autenticado por su código de seguimiento. Lo que pasa depende de dónde esté:
+
+        - **Todavía no aceptado o no salió:** se elimina, sin cargo (`etapa: preventa` o `servicio`).
+        - **Ya salió** (lo tiene un repartidor en un recorrido en curso, o ya tuvo una visita): no se borra. Queda
+          "Cancelado por el cliente", el repartidor recibe el aviso en la app ("no lo entregues: devolvelo al
+          depósito"), el paquete vuelve al depósito y queda en el seguimiento con la fecha y la hora. **Se cobra el
+          viaje.** (`etapa: en_calle`)
+        - **Entregado o devuelto:** no se cancela (`409`).
+        - **Ya facturado y sin salir:** no se cancela (`409`); hay que pedir la nota de crédito.
+
+        Es idempotente: un envío ya cancelado responde `200` con `etapa: ya_anulado`.
+      security:
+        - ApiToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [codigo]
+              properties:
+                codigo:
+                  type: string
+                  description: Código de seguimiento del envío.
+                  example: "9PLHJEIK1"
+                motivo:
+                  type: string
+                  maxLength: 150
+                  description: Motivo de la cancelación (queda registrado en el envío).
+                  example: "El comprador canceló la compra"
+      responses:
+        "200":
+          description: Envío cancelado (o ya estaba cancelado).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  result:
+                    type: object
+                    properties:
+                      codigo: { type: string, example: "9PLHJEIK1" }
+                      anulado: { type: boolean, example: true }
+                      etapa:
+                        type: string
+                        enum: [preventa, servicio, en_calle, ya_anulado]
+                        description: |
+                          - `preventa`: Caddy todavía no lo había aceptado; se eliminó.
+                          - `servicio`: aceptado pero no había salido; se eliminó sin cargo.
+                          - `en_calle`: ya había salido; quedó "Cancelado por el cliente", vuelve al depósito y se cobra.
+                          - `ya_anulado`: ya estaba cancelado.
+              examples:
+                en_calle:
+                  summary: Lo tenía un repartidor
+                  value: { status: ok, result: { codigo: "9PLHJEIK1", anulado: true, etapa: en_calle } }
+                servicio:
+                  summary: No había salido
+                  value: { status: ok, result: { codigo: "9PLHJEIK1", anulado: true, etapa: servicio } }
+        "400":
+          description: JSON inválido o falta `codigo`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Token ausente o inválido.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "204":
+          description: No hay un envío con ese código para el cliente autenticado.
+        "409":
+          description: No se puede cancelar (entregado, devuelto, o facturado sin haber salido).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                status: error
+                result:
+                  error_id: "409"
+                  error_msg: "El envío 9PLHJEIK1 ya fue entregado o devuelto: no se puede anular. Comunicate con Caddy."
+
+  /etiqueta:
+    get:
+      tags: [Etiquetas]
+      summary: Descarga la etiqueta de un envío
+      description: |
+        Genera y devuelve la etiqueta para un envío existente en formato PDF o ZPL, lista para imprimir.
+      security:
+        - ApiToken: []
+      parameters:
+        - name: codigo
+          in: query
+          description: Código de seguimiento del envío.
+          required: true
+          schema: { type: string, example: "9PLHJEIK1" }
+        - name: formato
+          in: query
+          description: Formato de la etiqueta.
+          required: false
+          schema:
+            type: string
+            default: pdf
+            enum: [pdf, zpl]
+      responses:
+        "200":
+          description: Etiqueta generada correctamente.
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
+              description: Etiqueta en PDF (formato=pdf, valor por defecto).
+            text/plain:
+              schema: { type: string }
+              description: Etiqueta en ZPL (formato=zpl), lista para enviar a una impresora térmica.
+        "400":
+          description: Parámetros inválidos o falta "codigo".
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Token ausente o inválido.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "204":
+          description: No se encontró un envío con ese código para el cliente autenticado.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                status: error
+                result:
+                  error_id: "204"
+                  error_msg: "No se encontro ningun envio con ese CodigoSeguimiento para este cliente"
+
+  /warehouse:
+    post:
+      tags: [Warehouse]
+      summary: Registrar movimientos en Warehouse (Wepoint)
+      description: |
+        Registra movimientos en Warehouse asociados a códigos Wepoint.
+
+        **Autenticación**
+        Enviar header:
+        `X-Api-Token: Bearer {tu_token}`
+
+        **Movimientos**
+        - `inn`: ingreso
+        - `out`: egreso
+        - `crossdock`: crossdock
+        - `send`: marcar como enviado (solo actualiza estado en TransClientes)
+      security:
+        - ApiToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WarehouseRequest"
+            examples:
+              inn:
+                summary: Ingreso (inn)
+                value:
+                  status: inn
+                  line_items: ["0770", "499316", "HVLTOR65T"]
+                  id_wp: ["1", "2", "3"]
+                  pr: 1
+                  so: 22
+                  oc: 3
+      responses:
+        "200":
+          description: Movimiento procesado correctamente
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WarehouseResponse"
+        "400":
+          description: Error en datos enviados
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Token inválido o no enviado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  securitySchemes:
+    ApiToken:
+      type: apiKey
+      in: header
+      name: X-Api-Token
+      description: |
+        Token de acceso a la API.
+
+        Debe enviarse como:
+
+        `X-Api-Token: Bearer {token}`
+
+        > Nota: actualmente **no** se usa el header `Authorization`.
+        > El token no caduca por tiempo; es válido mientras el usuario esté activo.
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        status: { type: string, example: error }
+        result:
+          type: object
+          properties:
+            error_id: { type: string, example: "401" }
+            error_msg:
+              type: string
+              example: "El token enviado es inválido o ha caducado"
+            metodos_permitidos:
+              type: array
+              description: Solo en respuestas `405`. Métodos HTTP aceptados por el endpoint.
+              items: { type: string }
+              example: ["GET"]
+            hint:
+              type: string
+              description: Solo en respuestas `405`. Sugerencia de qué endpoint/parámetro usar.
+              example: 'GET /rates cotiza N bultos idénticos con ?cantidad=N (alias: ?bultos=N). Para varios bultos con medidas distintas, usá POST /rates_v3 con un arreglo "bultos".'
+
+    AuthResponse:
+      type: object
+      properties:
+        status: { type: string, example: ok }
+        result:
+          type: object
+          properties:
+            token: { type: string, example: 33b3b72acb4219b5b5bcb894c9c5f87c }
+            expires_in:
+              type: integer
+              description: >
+                Campo informativo, se incluye siempre (86400). El token **no
+                caduca por tiempo**: es válido mientras el usuario esté activo.
+                Se mantiene por compatibilidad con integraciones que lo leen.
+              example: 86400
+
+    ServiciosListadoItem:
+      type: object
+      properties:
+        Fecha: { type: string, format: date-time, example: "2025-12-04 10:30:00" }
+        CodigoSeguimiento: { type: string, example: "N7SHCK1JY" }
+        NumeroComprobante: { type: string, example: "0001-00001234" }
+        RazonSocial: { type: string, example: "CLIENTE DEMO S.A." }
+        ClienteDestino: { type: string, example: "Juan Pérez" }
+        DomicilioDestino: { type: string, example: "Av. Siempre Viva 742" }
+        Estado: { type: string, example: "En distribución" }
+        idProveedor: { type: string, nullable: true, example: "ORD-12345" }
+
+    ServiciosListadoResponse:
+      type: object
+      properties:
+        status: { type: string, example: ok }
+        result:
+          type: array
+          items: { $ref: "#/components/schemas/ServiciosListadoItem" }
+
+    SeguimientoItem:
+      type: object
+      properties:
+        id: { type: integer, example: 12345 }
+        Fecha: { type: string, example: "2025-12-04" }
+        Hora: { type: string, example: "15:32:00" }
+        Usuario: { type: string, example: "sistema" }
+        CodigoSeguimiento: { type: string, example: "N7SHCK1JY" }
+        Observaciones: { type: string, example: "Envío en distribución" }
+        Estado: { type: string, example: "EN_DISTRIBUCION" }
+        NombreCompleto: { type: string, example: "Juan Pérez" }
+        Dni: { type: string, example: "30111222" }
+        Destino: { type: string, example: "Av. Siempre Viva 742 - Córdoba" }
+
+    SeguimientoResponse:
+      type: object
+      properties:
+        status: { type: string, example: ok }
+        result:
+          type: array
+          description: Historial de movimientos del envío.
+          items: { $ref: "#/components/schemas/SeguimientoItem" }
+
+    ServicioCreacionRequest:
+      type: object
+      required: [NombreCompleto, Direccion, CodigoPostal, Box]
+      properties:
+        token:
+          type: string
+          description: Soportado por compatibilidad, pero se recomienda usar siempre el header `X-Api-Token`.
+        NombreCompleto: { type: string, example: "Juan Pérez" }
+        Direccion: { type: string, example: "Av. Siempre Viva 742" }
+        Ciudad: { type: string, example: "Cordoba" }
+        CodigoPostal: { type: string, example: "5000" }
+        Dni: { type: string, example: "30111222" }
+        Telefono: { type: string, example: "3511234567" }
+        Mail: { type: string, format: email, example: "cliente@ejemplo.com" }
+        Servicio:
+          type: integer
+          description: 1 = normal, 3 = FLEX.
+          example: 1
+        Cantidad: { type: integer, default: 1, example: 1 }
+        ValorDeclarado:
+          type: number
+          format: float
+          description: >
+            Valor declarado por defecto del envío. Se usa para todos los
+            bultos de `Box[]` que no traigan su propio `ValorDeclarado` (ver
+            `Box.items.ValorDeclarado` más abajo). Si un bulto sí trae el suyo,
+            ese gana para ese bulto puntual. Si no se manda ni acá ni en
+            ningún bulto, se usa un mínimo interno. Este campo sigue
+            funcionando exactamente igual que siempre — no hace falta
+            moverlo adentro de `Box` si no querés declarar valores distintos
+            por bulto.
+          example: 10000
+        Cobranza:
+          type: number
+          format: float
+          description: Monto a cobrar en destino (contra entrega).
+          example: 0
+        Observaciones: { type: string, example: "Entregar en portería" }
+        EnviarMail: { type: boolean, example: true }
+        idProveedor:
+          type: string
+          description: Identificador interno del envío en tu sistema.
+          example: "ORD-12345"
+        WebHook:
+          type: string
+          format: uri
+          description: URL para notificaciones futuras (opcional).
+          example: "https://tu-sistema.example.com/webhook/caddy"
+        Origen:
+          type: array
+          description: Datos del origen (cliente/proveedor de origen).
+          items:
+            type: object
+            properties:
+              idProveedor: { type: string, example: "PROV-999" }
+              Nombre: { type: string, example: "Depósito Central" }
+              Direccion: { type: string, example: "Ruta 9 km 12" }
+        Box:
+          type: array
+          minItems: 1
+          description: >
+            1 elemento = bultos idénticos, repetidos `Cantidad` veces (modo de
+            siempre). Exactamente `Cantidad` elementos = bultos de tamaños
+            distintos, uno por elemento (nuevo). Cualquier otra cantidad de
+            elementos devuelve 400.
+          items:
+            type: object
+            required: [Length, Width, Height, Weight]
+            properties:
+              Length: { type: number, format: float, example: 30 }
+              Width: { type: number, format: float, example: 20 }
+              Height: { type: number, format: float, example: 15 }
+              Weight: { type: number, format: float, example: 2.5 }
+              ValorDeclarado:
+                type: number
+                format: float
+                description: >
+                  Valor declarado de este bulto en particular (opcional).
+                  Si viene, tiene prioridad sobre el `ValorDeclarado` del
+                  envío (el que está a nivel raíz del body) para este bulto.
+                  Si no viene, se usa el `ValorDeclarado` del envío (o el
+                  mínimo interno si tampoco vino ese). El `ValorDeclarado`
+                  de la respuesta es siempre la suma de lo efectivamente
+                  usado en cada bulto.
+                example: 15000
+
+    ServicioCreacionResponse:
+      type: object
+      properties:
+        status: { type: string, example: ok }
+        result:
+          type: object
+          properties:
+            Id_de_Venta: { type: integer, example: 123456 }
+            Codigo_Seguimiento: { type: string, example: "9PLHJEIK1" }
+            Observaciones:
+              type: string
+              example: "La Direccion enviada no coincide con la BD, se utilizó la registrada."
+            Fecha_Entrega: { type: string, example: "Lunes" }
+            Localidad: { type: string, example: "Cordoba" }
+            Cantidad: { type: integer, example: 1 }
+            Titulo: { type: string, example: "Entrega Simple a Domicilio" }
+            Tarifa: { type: number, example: 6538 }
+            Total: { type: number, example: 6538 }
+            Origen:
+              type: object
+              properties:
+                Nombre: { type: string, example: "CLIENTE DEMO S.A." }
+                idClienteOrigen: { type: integer, example: 101 }
+                Direccion: { type: string, example: "Av. Colón 1234" }
+                Ciudad: { type: string, example: "Cordoba" }
+                Pais: { type: string, example: "Argentina" }
+            Destino:
+              type: object
+              properties:
+                Nombre: { type: string, example: "Juan Pérez" }
+                Direccion: { type: string, example: "Av. Siempre Viva 742" }
+                Ciudad: { type: string, example: "Cordoba" }
+                CodigoPostal: { type: string, example: "5000" }
+                Telefono: { type: string, example: "3511234567" }
+                Mail: { type: string, example: "cliente@ejemplo.com" }
+                Cantidad: { type: integer, example: 1 }
+            Box:
+              description: >
+                Objeto único en modo legacy (bultos idénticos, igual que
+                siempre). Array con el detalle de cada bulto en modo
+                heterogéneo, incluyendo `Tarifa_Lista` (sin descuento) y
+                `Tarifa` (ya con el descuento por volumen aplicado).
+              oneOf:
+                - type: object
+                  properties:
+                    Length: { type: number, example: 30 }
+                    Width: { type: number, example: 20 }
+                    Height: { type: number, example: 15 }
+                    Weight: { type: number, example: 2.5 }
+                - type: array
+                  items:
+                    type: object
+                    properties:
+                      Length: { type: number, example: 50 }
+                      Width: { type: number, example: 50 }
+                      Height: { type: number, example: 50 }
+                      Weight: { type: number, example: 10 }
+                      ValorDeclarado: { type: number, example: 30000 }
+                      Tarifa_Lista: { type: number, example: 1300 }
+                      Tarifa: { type: number, example: 1300 }
+            Cobranza: { type: number, example: 0 }
+            Servicio: { type: integer, example: 1 }
+            ValorDeclarado: { type: number, example: 10000 }
+            EnviarMail: { type: boolean, example: true }
+
+    RateResponse:
+      type: object
+      properties:
+        status: { type: string, example: ok }
+        result:
+          type: object
+          properties:
+            Id: { type: integer, example: 321 }
+            Servicio: { type: string, example: "Retiro y Entrega" }
+            Fecha_Entrega: { type: string, example: "Martes" }
+            Localidad: { type: string, example: "Cordoba Capital" }
+            Distancia: { type: string, example: "Hasta 30 km." }
+            Cantidad: { type: integer, example: 1 }
+            Valor_Declarado: { type: number, example: 15000 }
+            Titulo: { type: string, example: "Entrega Simple a Domicilio" }
+            Tarifa: { type: number, example: 6538 }
+            Seguro: { type: number, example: 0 }
+            Total: { type: number, example: 6538 }
+            Codigo: { type: string, example: "183" }
+
+    RateMultipleRequest:
+      type: object
+      required: [cp, bultos]
+      properties:
+        cp:
+          type: string
+          description: Código postal de destino.
+          example: "5023"
+        localidad:
+          type: string
+          description: Localidad de destino (opcional).
+          example: "Villa Allende"
+        servicio:
+          type: integer
+          description: "Tipo de servicio (1=Normal / 3=FLEX informativo)."
+          default: 1
+          example: 1
+        flex:
+          type: integer
+          description: "Flag FLEX real. 0=normal, 1=FLEX."
+          default: 0
+          example: 0
+        bultos:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [length, width, height, weight]
+            properties:
+              length: { type: number, format: float, description: "Largo del bulto (en cm).", example: 30 }
+              width: { type: number, format: float, description: "Ancho del bulto (en cm).", example: 20 }
+              height: { type: number, format: float, description: "Alto del bulto (en cm).", example: 15 }
+              weight: { type: number, format: float, description: "Peso del bulto (en kg).", example: 2.5 }
+              valorDeclarado:
+                type: number
+                format: float
+                description: Valor declarado del bulto (para seguro).
+                example: 25000
+
+    RateMultipleResponse:
+      type: object
+      properties:
+        status: { type: string, example: ok }
+        result:
+          type: object
+          properties:
+            Servicio: { type: string, example: "Retiro y Entrega" }
+            Fecha_Entrega: { type: string, example: "Martes" }
+            Localidad: { type: string, example: "Villa Allende" }
+            Distancia: { type: string, example: "Hasta 30 km." }
+            Cantidad: { type: integer, example: 2 }
+            Bultos:
+              type: array
+              items:
+                type: object
+                properties:
+                  Indice: { type: integer, example: 1 }
+                  Id:
+                    type: integer
+                    description: Id de cotización registrada (si aplica).
+                    example: 571
+                  Titulo: { type: string, example: "Tarifa 1 | A" }
+                  Codigo: { type: string, example: "0000000055" }
+                  Volumen_m3: { type: number, example: 3498 }
+                  Peso: { type: number, example: 2.5 }
+                  Valor_Declarado: { type: number, example: 25000 }
+                  Tarifa_Lista:
+                    type: number
+                    description: Tarifa de este bulto sin el descuento por volumen.
+                    example: 4360
+                  Tarifa:
+                    type: number
+                    description: Tarifa de este bulto ya con el descuento por volumen aplicado.
+                    example: 4360
+                  Seguro: { type: number, example: 250 }
+                  Total: { type: number, example: 4610 }
+            Totales:
+              type: object
+              properties:
+                Valor_Declarado: { type: number, example: 60000 }
+                Tarifa: { type: number, example: 8720 }
+                Seguro: { type: number, example: 600 }
+                Total: { type: number, example: 9320 }
+
+    WarehouseRequest:
+      type: object
+      required: [status, line_items, id_wp, pr, so, oc]
+      properties:
+        status:
+          type: string
+          description: Tipo de movimiento.
+          enum: [inn, out, crossdock, send]
+          example: inn
+        line_items:
+          type: array
+          description: Lista de códigos Wepoint / códigos de bulto.
+          items:
+            type: string
+          example: ["0770", "499316", "HVLTOR65T"]
+        id_wp:
+          type: array
+          description: IDs correlativos por cada item (misma cantidad que line_items).
+          items:
+            type: string
+          example: ["1", "2", "3"]
+        pr:
+          type: integer
+          description: Parámetro interno (pr).
+          example: 1
+        so:
+          type: integer
+          description: Parámetro interno (so).
+          example: 22
+        oc:
+          type: integer
+          description: Parámetro interno (oc).
+          example: 3
+
+    WarehouseResponse:
+      type: object
+      properties:
+        result:
+          type: object
+          properties:
+            success: { type: integer, example: 1 }
+            message: { type: string, example: OK }
+            status: { type: string, example: inn }
+        data:
+          type: object
+          properties:
+            procesados: { type: integer, example: 3 }
+            insertados: { type: integer, example: 3 }
+            duplicados: { type: integer, example: 0 }
+            no_encontrados:
+              type: array
+              items: { type: string }
+              example: []
+            errores:
+              type: array
+              description: Lista de errores por código cuando aplica.
+              items:
+                type: object
+                properties:
+                  codigo: { type: string, example: "0770" }
+                  error: { type: string, example: "Insertó en wepoint pero NO actualizó TransClientes" }
