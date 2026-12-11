@@ -116,8 +116,9 @@ class anulacion extends conexion
         }
 
         // 3) Ya anulado antes (de este cliente): se responde OK para que se pueda reintentar
-        $anulado = $this->obtenerDatos("SELECT IngBrutosOrigen AS dueno FROM TransClientes WHERE CodigoSeguimiento = '$cs' AND Eliminado = 1
-                                        UNION ALL SELECT NCliente FROM PreVenta WHERE CodigoSeguimiento = '$cs' AND Eliminado = '1' LIMIT 1");
+        // Dos consultas y no un UNION: TransClientes y PreVenta tienen collations distintas ("Illegal mix of collations")
+        $anulado = $this->obtenerDatos("SELECT IngBrutosOrigen AS dueno FROM TransClientes WHERE CodigoSeguimiento = '$cs' AND Eliminado = 1 LIMIT 1")
+            ?: $this->obtenerDatos("SELECT NCliente AS dueno FROM PreVenta WHERE CodigoSeguimiento = '$cs' AND Eliminado = '1' LIMIT 1");
         if ($anulado && $this->esDelCliente((int) $anulado[0]['dueno'], $idCliente)) {
             return $this->ok($codigo, 'ya_anulado');
         }
